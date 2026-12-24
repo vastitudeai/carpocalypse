@@ -122,7 +122,7 @@ export function buildGround(track: Track, shade: Shade): THREE.Group {
 }
 
 /** Blue sky, puffy clouds and far-off mesas, so that the canyon does not end at its walls. */
-export function buildSky(): THREE.Group {
+export function buildSky(mesa = true): THREE.Group {
   const g = new THREE.Group();
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(1500, 32, 16),
@@ -170,6 +170,7 @@ export function buildSky(): THREE.Group {
     }),
   );
   g.add(clouds);
+  if (!mesa) return g;
   // Each far-off mesa is a few of the same stone stacks, at a huge size.
   const mesas: THREE.BufferGeometry[] = [];
   const stacks = Array.from({ length: 6 }, (_, i) => cliffGeometry(i, true));
@@ -201,18 +202,18 @@ export function buildSky(): THREE.Group {
 }
 
 /** All the scenery, drawn in batches. Each batch covers one patch of land, so anything out of view is skipped. */
-export function buildScenery(props: Prop[], shade: Shade, light: boolean): { group: THREE.Group; hide: (index: number) => void; restore: () => void; tick: (t: number) => void } {
+export function buildScenery(props: Prop[], shade: Shade, light: boolean, few = false): { group: THREE.Group; hide: (index: number) => void; restore: () => void; tick: (t: number) => void } {
   const group = new THREE.Group();
   const wind = { value: 0 };
   const mat = plantMaterial(wind);
-  const stone = rockMaterial();
+  const stone = rockMaterial(1, false, few);
   const patch = light ? 200 : 160;
   const where = new Map<number, { mesh: THREE.InstancedMesh; slot: number }>();
   const batches = new Map<string, number[]>();
   props.forEach((p, i) => {
     // Phones draw fewer kinds of tree and bush, in bigger batches.
     const v = p.kind === 'fence' ? 0 : light && p.kind !== 'rock' ? (p.variant === 4 ? 4 : 2 + (p.variant % 2)) : p.variant;
-    const key = `${p.kind}|${v}|${Math.floor(p.x / patch)}|${Math.floor(p.z / patch)}`;
+    const key = `${p.kind}|${few ? (p.kind.startsWith('post-') ? 0 : v % 2) : v}|${Math.floor(p.x / patch)}|${Math.floor(p.z / patch)}`;
     batches.get(key)?.push(i) ?? batches.set(key, [i]);
   });
   const geos = new Map<string, THREE.BufferGeometry>();

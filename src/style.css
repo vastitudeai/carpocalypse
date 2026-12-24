@@ -88,6 +88,10 @@ h1 span { display: block; margin-left: .3em; }
 #picks button { width: min(9.5vw, 120px); height: min(16vh, 80px); min-width: 64px; min-height: 44px; background: center / cover; transform: skewX(-8deg); filter: brightness(.6); transition: filter .2s; }
 #picks button:hover, #picks [aria-pressed="true"] { filter: none; }
 #picks [aria-pressed="true"] { box-shadow: 0 0 0 3px #ffd21f; }
+#maps { position: absolute; right: max(64px, calc(var(--edge-right) + 52px)); top: max(3.5vh, 14px); display: none; gap: clamp(14px, 2.4vw, 34px); }
+[data-screen="garage"] #maps, [data-screen="room"] #maps { display: flex; }
+#maps button { min-height: 44px; font-size: clamp(18px, 3.8vh, 32px); text-shadow: 0 1px 6px rgb(0 0 0 / .9); opacity: .7; border-bottom: 3px solid transparent; }
+#maps [aria-pressed="true"] { opacity: 1; color: #ffd21f; border-color: #ffd21f; }
 #room { background: linear-gradient(rgb(34 12 5 / .7), transparent 34%, transparent 60%, rgb(34 12 5 / .82)); }
 #code { position: absolute; top: 4vh; left: 50%; translate: -50%; padding: 0 .2em; font-size: min(17vh, 13vw); letter-spacing: .02em; color: #ffd21f; }
 #room .note { left: 0; right: 0; top: calc(4vh + min(17vh, 13vw)); text-align: center; }

@@ -220,10 +220,20 @@ export function plantGeometry(kind: PropKind, variant: number, phone: boolean): 
       }
     }
     crown(out, { balls, mid: [0, 4.2, 0], tall: 3.4, dark, light, count: Math.round(30 * some), size: 1.05 * big, flat: 0.86, seed: variant });
-  } else if (kind === 'pine') {
+  } else if (kind.startsWith('post-')) {
+    const [main, band] = ({ 'post-red': ['#ee2a22', '#ffffff'], 'post-black': ['#1d1e24', '#ffffff'], 'post-park': ['#ff7a12', '#ffffff'], 'post-cut': ['#ffd21f', '#2a2629'] } as Record<string, string[]>)[kind] ?? ['#ff7a12', '#ffffff'];
+    k.cyl(0.13, 2.1, [0, 0.85, 0], main, 'matte', [0, 0, 0], 8);
+    k.cyl(0.14, 0.24, [0, 1.6, 0], band, 'matte', [0, 0, 0], 8);
+  } else if (kind === 'snowman') {
+    for (const [r2, y] of [[0.62, 0.45], [0.44, 1.25], [0.3, 1.82]]) k.ball(r2, [0, y, 0], '#f6faff');
+    k.cyl(0.06, 0.42, [0, 1.82, 0.42], '#ff7a12', 'matte', [Math.PI / 2, 0, 0], 7, 0.01);
+    for (const x of [-0.11, 0.11]) k.ball(0.045, [x, 1.92, 0.26], '#2a2629');
+    k.cyl(0.3, 0.06, [0, 2.08, 0], '#2a6fd6', 'matte', [0, 0, 0], 12);
+    k.cyl(0.2, 0.34, [0, 2.24, 0], '#2a6fd6', 'matte', [0, 0, 0], 12);
+  } else if (kind === 'pine' || kind === 'snowpine') {
     k.cyl(0.32, 6.6, [0, 3, 0], '#7a4b2c', 'matte', [0, 0, 0], 8, 0.05);
     const leaves = new Leaves();
-    const [dark, light] = [new THREE.Color('#1c5c2c'), new THREE.Color('#6cba48')];
+    const [dark, light] = kind === 'pine' ? [new THREE.Color('#1c5c2c'), new THREE.Color('#6cba48')] : [new THREE.Color('#3b7a58'), new THREE.Color('#ffffff')];
     const tiers = phone ? 9 : 10;
     for (let t = 0; t < tiers; t++) {
       const f = t / (tiers - 1);

@@ -58,11 +58,43 @@ export interface Scatter {
   /** Puts one thing on the ground, sunk in by `sink` metres. It takes two random numbers, for the turn and the variant. */
   add: (kind: PropKind, x: number, z: number, scale: number, sink?: number) => void;
   /** Puts one thing exactly as given. */
-  put: (kind: PropKind, x: number, z: number, yaw: number) => void;
+  put: (kind: PropKind, x: number, z: number, yaw: number, scale?: number) => void;
 }
 
 /** What the tyres roll on, for their sound. */
 export type Surface = 'dirt' | 'mud' | 'snow' | 'ice';
+
+/** One stretch of road between two places where roads split or join. */
+export interface Way {
+  name: string;
+  /** The colour of the posts beside it. */
+  mark: 'none' | 'red' | 'black' | 'park' | 'cut';
+  from: string;
+  to: string;
+  /** Points that lie close together, with the height of the road at each of them. */
+  points: P[];
+  half: number;
+  /** Ramps that throw everybody into the air. `d` is how many metres along the way the lip is. */
+  kickers?: { d: number; rise: number; ramp: number; land: number }[];
+  /** A hole in the road that has to be jumped. */
+  gap?: { d: number; length: number; ramp: number; rise: number };
+  /** The stretch where the ground falls away on both sides. */
+  ledge?: [from: number, to: number];
+  /** The stretch that is a bridge. */
+  deck?: [from: number, to: number];
+  strips?: { d: number; lane: number; top: number }[];
+  /** How much bots like this way, compared with the others that leave from the same place. It is 1 when it is left out. */
+  pull?: number;
+}
+
+/** Roads that lead one way, from a start to a finish, and split and join on the way. */
+export interface Net {
+  ways: Way[];
+  /** How far along the race each place is, in metres. The first way starts at 0. */
+  places: Record<string, number>;
+  /** Where the finish line is, in the same metres. */
+  finish: number;
+}
 
 /** Everything about a map that the race itself needs. It has no browser code, because the server uses it too. */
 export interface MapData {
@@ -71,6 +103,10 @@ export interface MapData {
   line: string;
   /** Half of the size of the land, along X and Z, in whole metres. */
   half: [x: number, z: number];
+  /** The roads of a one-way map. The lap, its bumps, its branches and `strips` are not used then. */
+  net?: Net;
+  /** How well tyres hold, from 0 to 1. It is 1 everywhere when it is left out. */
+  grip?: (x: number, z: number) => number;
   /** The lap. It is a closed loop, and its first point is where lap position 0 is. */
   main: Road;
   /** Extra height along the lap, for waves and small jumps. */

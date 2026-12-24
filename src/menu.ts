@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Tell } from './net/wire';
 import { livery, buildSeatedRider, buildVehicle, type VehicleModel } from './render/models';
+import { MAP_IDS, MAPS, type MapId } from './sim/maps';
 import type { Track } from './sim/track';
 import { KINDS, SPECS, type VehicleKind } from './sim/vehicle';
 
@@ -64,7 +65,7 @@ export class Menu {
   kind: VehicleKind;
   lobby: Lobby | null = null;
   onKind: (kind: VehicleKind) => void = () => {};
-  private readonly spot: { x: number; y: number; z: number; tx: number; tz: number };
+  private spot: { x: number; y: number; z: number; tx: number; tz: number };
   private readonly shown: { kind: VehicleKind; model: VehicleModel; from: number; at: number; leaving: boolean }[] = [];
   private spin = 0;
   private far = 7;
@@ -72,7 +73,7 @@ export class Menu {
   private endsAt: number | null = null;
   private readonly at = new THREE.Vector3();
 
-  constructor(private readonly track: Track, private readonly camera: THREE.PerspectiveCamera, view: HTMLElement, kind: VehicleKind) {
+  constructor(private track: Track, private readonly camera: THREE.PerspectiveCamera, view: HTMLElement, kind: VehicleKind) {
     this.kind = kind;
     this.spot = track.sampleAt(track.main, track.startS + 14);
     this.far = ABOUT[kind].far;
@@ -82,6 +83,13 @@ export class Menu {
       b.ariaLabel = ABOUT[k].name;
       b.addEventListener('click', () => this.pick(k));
       $('#picks').append(b);
+    }
+    for (const id of MAP_IDS) {
+      const b = document.createElement('button');
+      b.dataset.map = id;
+      b.textContent = MAPS[id].name;
+      b.addEventListener('click', () => this.onMap(id));
+      $('#maps').append(b);
     }
     let down = 0;
     view.addEventListener('pointerdown', (e) => (down = e.clientX));
@@ -97,6 +105,20 @@ export class Menu {
       if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') this.next(e.code === 'ArrowRight' ? 1 : -1);
     });
     this.write();
+  }
+
+  onMap: (id: MapId) => void = () => {};
+  /** Moves everything to the start line of another map. */
+  setMap(id: MapId, track: Track): void {
+    this.track = track;
+    this.spot = track.sampleAt(track.main, track.startS + 14);
+    for (const b of document.querySelectorAll<HTMLElement>('#maps button')) b.ariaPressed = String(b.dataset.map === id);
+    document.body.dataset.map = id;
+  }
+
+  /** Calls back with the place that the menu looks at. */
+  settle(f: (at: THREE.Vector3) => void): void {
+    f(this.focus.set(this.spot.x, this.spot.y, this.spot.z));
   }
 
   /** Takes a small picture of each vehicle for the buttons. */

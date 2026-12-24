@@ -1,4 +1,5 @@
-import type { Race } from '../sim/race';
+import type { MapId } from '../sim/maps';
+import type { Race, Racer } from '../sim/race';
 import type { VehicleKind } from '../sim/vehicle';
 import { readNews, writeMine, type Ask, type News, type Tell } from './wire';
 
@@ -12,7 +13,7 @@ const SILENCE = 1200;
 export class Link {
   lobby: Lobby | null = null;
   onRoom: (l: Lobby) => void = () => {};
-  onStart: (seed: number, kinds: VehicleKind[], you: number) => void = () => {};
+  onStart: (seed: number, kinds: VehicleKind[], you: number, map: MapId) => void = () => {};
   /** The server has stopped running this race. */
   onEnd: () => void = () => {};
   onNo: (why: 'gone' | 'full' | 'offline') => void = () => {};
@@ -28,7 +29,8 @@ export class Link {
   private newsAt = 0;
   private tickedAt = 0;
 
-  constructor(private kind: VehicleKind) {}
+  /** `map` is the one that a new room starts with. */
+  constructor(private kind: VehicleKind, private readonly map: MapId) {}
 
   /** Opens a new room, or joins the one with this code. */
   open(code?: string): void {
@@ -43,7 +45,7 @@ export class Link {
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       const token = (this.code && sessionStorage.getItem(`room-${this.code}`)) || undefined;
-      this.ask({ t: 'join', code: this.code, token, kind: this.kind });
+      this.ask({ t: 'join', code: this.code, token, kind: this.kind, map: this.map });
     };
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
@@ -80,7 +82,7 @@ export class Link {
       sessionStorage.setItem(`room-${m.code}`, m.token);
       this.onRoom(m);
     } else if (m.t === 'start') {
-      this.onStart(m.seed, m.kinds, m.you);
+      this.onStart(m.seed, m.kinds, m.you, m.map);
     } else if (m.t === 'end') {
       this.free();
       this.onEnd();
@@ -96,6 +98,10 @@ export class Link {
   pick(kind: VehicleKind): void {
     this.kind = kind;
     this.ask({ t: 'kind', kind });
+  }
+
+  pickMap(map: MapId): void {
+    this.ask({ t: 'map', map });
   }
 
   go(): void {
@@ -162,12 +168,20 @@ export class Link {
     // Messages do not arrive evenly, so the age comes from the time that the server wrote on this one. Guessing it from
     // the usual delay makes everybody speed up and slow down with each message.
     const age = Math.min(0.25, Math.max(0, race.time - n.time));
+    const { length, startS, net } = race.track;
+    // On a one-way map the way there is not a circle, and the road has to be found again as well.
+    const jump = (r: Racer, s: News['racers'][number]): void => {
+      const { x, y, z } = s.moving.pos;
+      r.s = net ? startS + s.progress : (((startS + s.progress) % length) + length) % length;
+      if (net) r.route = race.track.locateOn(x, y, z, r.s, race.track.routes.find((q) => r.s >= q.s0 && r.s <= q.s1) ?? r.route).route;
+    };
     n.racers.forEach((s, i) => {
       const r = race.racers[i];
       r.place = s.place;
       r.finishedAt = s.finishedAt;
       if (i !== this.you) {
         r.remote = true;
+        if (net && Math.abs(r.s - startS - s.progress) > 40) jump(r, s);
         r.progress = s.progress;
         race.follow(r, s.moving, age);
       } else if (n.spell !== this.spell && now - this.tickedAt < 500) {
@@ -176,8 +190,7 @@ export class Link {
         this.spell = n.spell;
         r.progress = s.progress;
         // The place on the lap has to match, or the way there would be counted as well.
-        const { length, startS } = race.track;
-        r.s = (((startS + s.progress) % length) + length) % length;
+        jump(r, s);
         race.follow(r, s.moving, 0, true);
       }
     });

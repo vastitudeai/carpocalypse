@@ -12,16 +12,13 @@ import { Link } from './net/link';
 import { isKind } from './net/wire';
 import { Actors } from './render/actors';
 import { Director } from './render/director';
-import { Particles } from './render/fx';
-import { buildClutter, buildDressing, buildGround, buildScenery, buildCliffScenery, buildSky, buildStrips } from './render/land';
 import { livery } from './render/models';
-import { HAZE, Shade, SUN_DIR } from './render/rock';
-import { buildWater, groundPicture } from './render/water';
-import { buildCliffs } from './sim/cliffs';
-import { buildProps } from './sim/props';
+import { HAZE, SUN_DIR } from './render/rock';
+import { buildStage, type Stage } from './render/stage';
 import { DT, initPhysics, Race, type RaceEvent } from './sim/race';
-import { trackOf } from './sim/maps';
+import { isMap, type MapId } from './sim/maps';
 import { WATER_Y } from './sim/track';
+import { clamp } from './sim/noise';
 import { add, rotate, v3 } from './sim/vec';
 import type { VehicleKind } from './sim/vehicle';
 
@@ -90,28 +87,19 @@ $('#mute').addEventListener('click', () => {
 });
 
 await initPhysics();
-const track = trackOf('canyon');
-const sky = buildSky();
-const props = buildProps(track);
-const cliffs = buildCliffs(track);
-const shade = new Shade(track, cliffs);
-const bed = groundPicture(track);
-const water = buildWater(track, cliffs, props, shade, bed);
-const scenery = buildScenery(props, shade, phone);
-const dressing = buildDressing(track);
-const strips = buildStrips(track);
-const clutter = buildClutter(track, phone ? 5000 : 14000, phone ? 60 : 170);
-const fx = new Particles(phone ? 600 : 1600, bed, track.world);
-const ground = buildGround(track, shade);
-if (phone) for (const m of ground.children) m.castShadow = false;
-scene.add(sky, ground, buildCliffScenery(cliffs, shade, phone), water.mesh, scenery.group, dressing.group, strips.group, clutter.group, fx.mesh);
 const pmrem = new THREE.PMREMGenerator(renderer);
-{
+const keptMap = localStorage.getItem('map');
+/** The map that is on the screen. */
+let stage = setStage(isMap(keptMap) ? keptMap : 'canyon');
+function setStage(id: MapId): Stage {
+  const s = buildStage(id, phone);
   const env = new THREE.Scene();
-  env.add(sky);
+  env.add(s.sky);
   scene.environment = pmrem.fromScene(env, 0.02, 1, 3000).texture;
   scene.environmentIntensity = 0.42;
-  scene.add(sky);
+  s.group.add(s.sky);
+  scene.add(s.group);
+  return s;
 }
 
 /** Which racer this player drives. */
@@ -134,13 +122,30 @@ function mode(m: 'menu' | 'race' | 'results'): void {
 }
 
 const kept = localStorage.getItem('kind');
-const menu = new Menu(track, camera, renderer.domElement, isKind(kept) ? kept : 'jeep');
+const menu = new Menu(stage.track, camera, renderer.domElement, isKind(kept) ? kept : 'jeep');
 menu.nameOf = nameOf;
 scene.add(menu.group);
 menu.onKind = (kind) => {
   localStorage.setItem('kind', kind);
   link?.pick(kind);
 };
+menu.onMap = (id) => {
+  localStorage.setItem('map', id);
+  if (link) link.pickMap(id);
+  else useMap(id);
+};
+menu.setMap(stage.id, stage.track);
+menu.settle((at) => stage.arrive(at));
+/** Changes the map. Whatever race is on the old one ends. */
+function useMap(id: MapId): void {
+  if (stage.id === id) return;
+  clear();
+  scene.remove(stage.group);
+  stage.dispose();
+  stage = setStage(id);
+  menu.setMap(id, stage.track);
+  menu.settle((at) => stage.arrive(at));
+}
 menu.onTick = (left) => {
   if (left > 0 && left <= 3 && current === 'menu') sound.beep(0.35);
 };
@@ -159,7 +164,7 @@ function home(): void {
   if (!director) {
     clear();
     // A phone gets fewer vehicles, which saves its battery.
-    race = new Race(track, [], (Math.random() * 1e9) | 0, 999, phone ? 8 : 20);
+    race = new Race(stage.track, [], (Math.random() * 1e9) | 0, 999, phone ? 8 : 20);
     // It has been going for a while already.
     race.time = -0.1;
     while (race.time < 4) race.step();
@@ -177,14 +182,14 @@ function clear(): void {
   fallen.clear();
   if (actors) scene.remove(actors.group);
   race?.dispose();
-  scenery.restore();
+  stage.scenery.restore();
   race = actors = director = null;
 }
 
 function meet(code?: string): void {
   say('');
   link?.leave();
-  link = new Link(menu.kind);
+  link = new Link(menu.kind, stage.id);
   link.onRoom = (l) => {
     history.replaceState(null, '', `?game=${l.code}`);
     const picking = l.left !== null && menu.lobby?.left == null;
@@ -192,6 +197,7 @@ function meet(code?: string): void {
       clear();
       mode('menu');
     }
+    if (current === 'menu') useMap(l.map);
     // In a race this number belongs to the grid, which does not change when somebody leaves.
     if (current === 'menu') mine = l.you;
     const fresh = !menu.lobby;
@@ -201,9 +207,12 @@ function meet(code?: string): void {
     // Somebody has pressed Start, so everybody picks a vehicle now.
     menu.show('garage');
   };
-  link.onStart = (seed, kinds, you) => {
+  link.onStart = (seed, kinds, you, map) => {
     // After a lost connection the same race is still on the screen.
-    if (!race || director || raceSeed !== seed) startRace(kinds[you], { seed, kinds, you });
+    if (!race || director || raceSeed !== seed) {
+      useMap(map);
+      startRace(kinds[you], { seed, kinds, you });
+    }
     link!.follow(race!, you);
   };
   link.onNo = (why) => {
@@ -266,6 +275,8 @@ const camWas = new THREE.Vector3();
 const lookWas = new THREE.Vector3();
 const look = new THREE.Vector3();
 const focus = new THREE.Vector3();
+/** How steeply the road goes down, on a map that goes down a mountain. The camera leans over with it. */
+let lean = 0;
 
 /** Phones that allow it are held sideways. The others show a message until they are turned. */
 function sideways(): void {
@@ -283,7 +294,7 @@ function startRace(kind: VehicleKind, friends?: { seed: number; kinds: VehicleKi
   camera.clearViewOffset();
   raceSeed = friends?.seed ?? (Math.random() * 1e9) | 0;
   mine = friends?.you ?? 0;
-  race = new Race(track, friends?.kinds ?? [kind], raceSeed);
+  race = new Race(stage.track, friends?.kinds ?? [kind], raceSeed);
   actors = new Actors(race);
   scene.add(actors.group);
   menu.group.visible = false;
@@ -294,6 +305,7 @@ function startRace(kind: VehicleKind, friends?: { seed: number; kinds: VehicleKi
   actors.draw(1, 0);
   actors.focus(mine, focus);
   camPos.copy(focus).add(new THREE.Vector3(0, 9, 0));
+  stage.arrive(focus);
   look.copy(focus);
   mode('race');
 }
@@ -328,13 +340,14 @@ function landings(): void {
   for (const id of fallen) {
     const doll = race!.racers[id].ragdoll;
     const at = doll?.pos;
-    if (at && (doll.age < 0.3 || at.y > track.heightAt(at.x, at.z) + 0.75)) continue;
+    if (at && (doll.age < 0.3 || at.y > (stage.track.deckAt(at.x, at.y, at.z) ?? stage.track.heightAt(at.x, at.z)) + 0.75)) continue;
     fallen.delete(id);
     if (at) sound.thump(Math.max(0, 1 - camera.position.distanceTo(at as THREE.Vector3) / 70));
   }
 }
 
 function handle(e: RaceEvent): void {
+  const { fx, shade, scenery, props } = stage;
   const me = !director && e.type !== 'fence' && e.id === mine;
   if (e.type === 'impact') {
     if (e.landing) sound.land(e.force, heard(e));
@@ -367,6 +380,7 @@ function handle(e: RaceEvent): void {
 /** Dust, mud and spray from the back wheels of anybody near the camera. */
 function trail(dt: number): void {
   if (!race) return;
+  const { fx, shade, track } = stage;
   for (const r of race.racers) {
     const v = r.vehicle;
     const pos = v.pos;
@@ -407,6 +421,12 @@ function trail(dt: number): void {
       const up = v3(back.x, 3.4 + speed * 0.08, back.z);
       for (let i = 0; i < 2; i++) fx.emit(p, up, { kind: 'drop', colour: i ? '#5d3419' : '#7a4825', size: 0.15, life: 0.8, alpha: 1, gravity: 13, spread: 1.5, grow: 0, sun });
       fx.emit(p, back, { colour: '#8a5a36', size: 0.8, life: 0.7, alpha: 0.4, sun });
+    } else if (track.map.net) {
+      // Snow flies up in a white cloud with lumps in it, and slush in brown drops.
+      const soft = 1 - Math.min(1, v.mud * 2.4);
+      const icy = track.surfaceAt(pos.x, pos.z) === 'ice';
+      fx.emit(p, back, { colour: soft > 0.5 ? '#dfe9f6' : '#b9a898', size: icy ? 0.6 : 0.8 + v.sliding * 0.5, life: icy ? 0.6 : 0.9, alpha: icy ? 0.2 : 0.32, grow: 2.2, sun });
+      if (Math.random() < 0.6) fx.emit(p, v3(back.x, 2.4 + speed * 0.08, back.z), { kind: 'drop', colour: soft > 0.5 ? '#ffffff' : '#8d7763', size: 0.13, life: 0.8, alpha: 1, gravity: 12, spread: 1.5, grow: 0, sun });
     } else {
       const green = track.maskAt(pos.x, pos.z, 0) < 0.3 && track.maskAt(pos.x, pos.z, 2) > 0.5;
       fx.emit(p, back, { colour: green ? '#c9bd84' : '#efb986', size: 1.1 + v.sliding * 0.6, life: 1.7, alpha: 0.42, grow: 3.2, sun });
@@ -421,7 +441,9 @@ const pen = map.getContext('2d')!;
 const mapX = (x: number): number => ((x + 345) / 690) * 284 + 8;
 const mapY = (z: number): number => ((z + 225) / 460) * 200 + 8;
 function drawMap(): void {
+  const { track } = stage;
   pen.clearRect(0, 0, 300, 220);
+  if (track.net) return drawWay();
   pen.lineJoin = pen.lineCap = 'round';
   for (const [w, c] of [[12, 'rgba(60,20,5,.55)'], [7, '#fff']] as const) {
     for (const r of [track.main, ...track.branches]) {
@@ -445,6 +467,44 @@ function drawMap(): void {
   }
 }
 
+const POSTS = { none: '#fff', red: '#ff3b30', black: '#23242a', park: '#ff8a1f', cut: '#ffd21f' };
+/** A one-way map is too long to show whole, so this shows the roads ahead, with the finish at the top. */
+function drawWay(): void {
+  const { track } = stage;
+  const me = race!.racers[mine].vehicle.pos;
+  const [k, midX, low] = [0.3, 150, 182];
+  // Down the mountain is up on this picture, so left and right change places as well.
+  const x = (p: { x: number }): number => midX - (p.x - me.x) * k;
+  const y = (p: { z: number }): number => low - (p.z - me.z) * k;
+  for (const [w, own] of [[11, false], [6, true]] as const) {
+    track.routes.forEach((r, i) => {
+      pen.beginPath();
+      let on = false;
+      for (let j = 0; j < r.samples.length; j += 4) {
+        const p = r.samples[Math.min(r.samples.length - 1, j)];
+        const near = Math.abs(p.z - me.z - 250) < 420;
+        if (near) on ? pen.lineTo(x(p), y(p)) : pen.moveTo(x(p), y(p));
+        on = near;
+      }
+      const { mark } = track.net!.ways[i];
+      pen.lineWidth = mark === 'cut' ? w - 3 : w;
+      pen.strokeStyle = own ? POSTS[mark] : mark === 'black' ? '#fff' : 'rgba(20,40,70,.6)';
+      pen.stroke();
+    });
+  }
+  for (const r of [...race!.racers].reverse()) {
+    const p = r.vehicle.pos;
+    if (Math.abs(p.z - me.z - 250) > 430) continue;
+    pen.beginPath();
+    pen.arc(x(p), y(p), r.id === mine ? 8.5 : 5, 0, 7);
+    pen.fillStyle = livery(r.colour).paint;
+    pen.fill();
+    pen.lineWidth = r.id === mine ? 3.5 : 1.5;
+    pen.strokeStyle = r.id === mine ? '#1c1c20' : 'rgba(20,40,70,.8)';
+    pen.stroke();
+  }
+}
+
 const nth = (n: number): string => (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
 const clock = (t: number): string => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 const set = (q: string, html: string): void => {
@@ -456,7 +516,9 @@ function hud(): void {
   const r = race!;
   const me = r.racers[mine];
   set('#place', `${me.place}<small>${nth(me.place)}</small>`);
-  set('#lap', `${Math.min(r.laps, Math.max(1, Math.floor(me.progress / track.length) + 1))}/${r.laps}`);
+  const { track } = stage;
+  const left = Math.max(0, track.distance(r.laps) - me.progress);
+  set('#lap', track.net ? `${(left / 1000).toFixed(1)} km` : `${Math.min(r.laps, Math.max(1, Math.floor(me.progress / track.length) + 1))}/${r.laps}`);
   set('#speed', `${Math.round(Math.abs(me.vehicle.speed) * 3.6)}<small> km/h</small>`);
   const count = Math.ceil(-r.time);
   if (count !== lastCount && count <= 3 && count >= 0) {
@@ -532,10 +594,12 @@ function moveCamera(dt: number): void {
   if (me.finishedAt !== null) camYaw += dt * 0.7;
   const size = { jeep: 6.9, buggy: 6.7, truck: 9, bike: 5.4 }[v.kind] + (portrait ? 3 : 0);
   const back = size + fast * 0.05;
-  const target = new THREE.Vector3(focus.x - Math.sin(camYaw) * back, focus.y + size * 0.4 + 0.3, focus.z - Math.cos(camYaw) * back);
+  if (stage.track.net && !flying && v.grounded) lean += (clamp(-v.fwd.y, 0, 0.5) - lean) * (1 - Math.exp(-3 * dt));
+  if (!stage.track.net) lean = 0;
+  const target = new THREE.Vector3(focus.x - Math.sin(camYaw) * back, focus.y + size * 0.4 + 0.3 + back * lean * 2.3, focus.z - Math.cos(camYaw) * back);
   // Stick to the vehicle along the ground, and follow it up and down more slowly, so that jumps feel high.
   const k = flying ? 3.5 : 16;
-  const ahead = new THREE.Vector3(focus.x + Math.sin(camYaw) * 4, focus.y + size * 0.17, focus.z + Math.cos(camYaw) * 4);
+  const ahead = new THREE.Vector3(focus.x + Math.sin(camYaw) * 4, focus.y + size * 0.17 - 7 * lean, focus.z + Math.cos(camYaw) * 4);
   // After a respawn there is no path to follow.
   if (camWas.distanceToSquared(target) > 100) {
     camWas.copy(target);
@@ -545,7 +609,7 @@ function moveCamera(dt: number): void {
   camPos.z = chase(camPos.z, camWas.z, target.z, k, dt);
   camPos.y = chase(camPos.y, camWas.y, target.y, 6.5, dt);
   camWas.copy(target);
-  camPos.y = Math.max(camPos.y, track.heightAt(camPos.x, camPos.z) + 1.1, WATER_Y + 0.8);
+  camPos.y = Math.max(camPos.y, stage.track.heightAt(camPos.x, camPos.z) + 1.1, WATER_Y + 0.8);
   look.set(chase(look.x, lookWas.x, ahead.x, 18, dt), chase(look.y, lookWas.y, ahead.y, 18, dt), chase(look.z, lookWas.z, ahead.z, 18, dt));
   lookWas.copy(ahead);
   camera.position.copy(camPos);
@@ -599,6 +663,11 @@ function frame(now: number): void {
       for (const e of race.events) handle(e);
       race.events = [];
       trail(dt);
+      // A one-way map comes to an end, so the race behind the landing page starts again.
+      if (director && stage.track.net && race.racers.some((r) => r.finishedAt !== null)) {
+        clear();
+        home();
+      }
     }
   } else if (race && actors) {
     // The race waits while a phone is upright, unless there are friends in it.
@@ -622,7 +691,7 @@ function frame(now: number): void {
     const v = me.vehicle;
     sound.drive(current !== 'race' || me.ragdoll || upright ? null : {
       kind: v.kind, speed: v.speed, throttle: race.time < 0 ? input.throttle : me.controls.throttle, brake: me.controls.brake,
-      sliding: v.sliding, grounded: v.grounded > 0, surface: v.inWater ? 'water' : v.mud > 0.4 ? 'mud' : 'dirt',
+      sliding: v.sliding, grounded: v.grounded > 0, surface: v.inWater ? 'water' : stage.track.net ? stage.track.surfaceAt(v.pos.x, v.pos.z) : v.mud > 0.4 ? 'mud' : 'dirt',
     }, dt);
     if (me.finishedAt !== null) {
       finishAt ||= race.time;
@@ -635,17 +704,11 @@ function frame(now: number): void {
   moveCamera(dt);
   view?.();
   // Mist hangs where the waterfall lands.
-  const foot = dressing.foot;
-  if (camera.position.distanceToSquared(foot as THREE.Vector3) < 170 ** 2 && Math.random() < dt * 14) {
+  const { foot, fx } = stage;
+  if (foot && camera.position.distanceToSquared(foot as THREE.Vector3) < 170 ** 2 && Math.random() < dt * 14) {
     fx.emit(add(foot, v3((Math.random() - 0.5) * 13, 0.4, Math.random() * 3)), v3(0, 1.6, 1.4), { colour: '#f4fcff', size: 4, life: 3, alpha: 0.42, grow: 1.4 });
   }
-  water.tick(clockT);
-  dressing.tick(clockT);
-  strips.tick(clockT);
-  scenery.tick(clockT);
-  clutter.tick(camera.position);
-  fx.tick(dt, camera);
-  sky.position.set(camera.position.x * 0.8, 0, camera.position.z * 0.8);
+  stage.tick(clockT, dt, camera);
   light();
   paint();
 
@@ -673,7 +736,7 @@ if (import.meta.env.DEV) {
   // Lets a test drive the game from outside.
   Object.assign(window, {
     game: {
-      startRace, cliffs, menu, get director() { return director; }, look: (f: typeof view) => (view = f), get race() { return race; }, get info() { return renderer.info.render; }, get ratio() { return ratio; }, camera, scene,
+      startRace, useMap, get stage() { return stage; }, menu, get director() { return director; }, look: (f: typeof view) => (view = f), get race() { return race; }, get info() { return renderer.info.render; }, get ratio() { return ratio; }, camera, scene,
       auto: (on: boolean) => (autopilot = on),
     },
   });

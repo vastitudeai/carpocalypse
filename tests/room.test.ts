@@ -25,7 +25,7 @@ function begin(room: Room, people: { token: string }[]): void {
 /** A room with a clock that the test moves, and people who write down what they are told. */
 function meet(kinds: ('jeep' | 'bike' | 'truck')[]) {
   let now = 1000;
-  const room = new Room('TEST', track, () => now);
+  const room = new Room('TEST', 'canyon', () => now);
   const people = kinds.map((kind, i) => {
     const p = {
       token: '', told: [] as Tell[], news: null as News | null,

@@ -7,8 +7,8 @@ import { gzip } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { Room, type Send } from '../src/net/room';
 import { isKind, type Ask, type Tell } from '../src/net/wire';
-import { initPhysics } from '../src/sim/race';
-import { trackOf } from '../src/sim/maps';
+import { initPhysics, Race } from '../src/sim/race';
+import { isMap, MAP_IDS, trackOf, type MapId } from '../src/sim/maps';
 
 const PORT = Number(process.env.PORT ?? 8792);
 const HOST = process.env.HOST ?? '127.0.0.1';
@@ -16,7 +16,8 @@ const FILES = join(process.cwd(), 'dist');
 const ROOMS = Number(process.env.ROOMS ?? 20);
 
 await initPhysics();
-const track = trackOf('canyon');
+// They take a moment to build, so that happens before anybody is racing.
+for (const id of MAP_IDS) new Race(trackOf(id), []).dispose();
 const rooms = new Map<string, Room>();
 
 // The game itself is a few plain files.
@@ -50,12 +51,12 @@ const web = createServer(async (req, res) => {
 
 // No vowels, so that a code never spells anything, and no letters that look alike.
 const LETTERS = 'BCDFGHJKLMNPQRSTVWXZ';
-function newRoom(): Room | null {
+function newRoom(map: MapId): Room | null {
   if (rooms.size >= ROOMS) return null;
   let code: string;
   do code = Array.from({ length: 6 }, () => LETTERS[randomInt(LETTERS.length)]).join('');
   while (rooms.has(code));
-  const room = new Room(code, track, () => performance.now());
+  const room = new Room(code, map, () => performance.now());
   rooms.set(code, room);
   return room;
 }
@@ -100,7 +101,7 @@ sockets.on('connection', (ws) => {
     if (!ask || typeof ask !== 'object') return;
     if (ask.t === 'join') {
       if (room || ws.readyState !== ws.OPEN || !isKind(ask.kind) || (ask.code && typeof ask.code !== 'string')) return;
-      const to = ask.code ? rooms.get(ask.code.toUpperCase()) : newRoom();
+      const to = ask.code ? rooms.get(ask.code.toUpperCase()) : newRoom(isMap(ask.map) ? ask.map : 'canyon');
       if (!to) return no(ask.code ? 'gone' : 'full');
       const mine = to.join(send, ask.kind, ask.token, () => randomBytes(12).toString('hex'));
       if (!mine) return no('full');

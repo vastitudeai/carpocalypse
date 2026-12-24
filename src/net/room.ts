@@ -1,5 +1,5 @@
 import { DT, Race } from '../sim/race';
-import type { Track } from '../sim/track';
+import { isMap, trackOf, type MapId } from '../sim/maps';
 import type { VehicleKind } from '../sim/vehicle';
 import { address, isKind, PEOPLE, readMine, writeNews, type Ask, type Tell } from './wire';
 
@@ -48,7 +48,7 @@ export class Room {
   private goAt: number | null = null;
   private emptyAt: number;
 
-  constructor(readonly code: string, private readonly track: Track, private readonly now: () => number) {
+  constructor(readonly code: string, private map: MapId, private readonly now: () => number) {
     this.emptyAt = now();
   }
 
@@ -65,7 +65,7 @@ export class Room {
     const kinds = this.players.map((p) => p.kind);
     const ready = this.players.map((p) => p.ready);
     const left = this.goAt === null ? null : Math.max(0, this.goAt - this.now());
-    this.players.forEach((p, you) => this.tell(p, { t: 'room', code: this.code, token: p.token, you, racing: !!this.race, kinds, ready, left }));
+    this.players.forEach((p, you) => this.tell(p, { t: 'room', code: this.code, token: p.token, you, racing: !!this.race, kinds, ready, left, map: this.map }));
   }
 
   /** Lets somebody in, or back in when they bring the token that they were given before. Returns null when the room is full. */
@@ -83,7 +83,7 @@ export class Room {
     this.tellRoom();
     if (this.race && p.id >= 0) {
       this.takeWheel(p);
-      this.tell(p, { t: 'start', seed: this.seed, kinds: this.kinds, you: p.id });
+      this.tell(p, { t: 'start', seed: this.seed, kinds: this.kinds, you: p.id, map: this.map });
     } else {
       // A race that they still have on their screen may have ended while they were away.
       this.tell(p, { t: 'end' });
@@ -111,6 +111,10 @@ export class Room {
     } else if (data.t === 'kind' && isKind(data.kind)) {
       p.kind = data.kind;
       this.tellRoom();
+    } else if (data.t === 'map' && isMap(data.map)) {
+      // The map of a race that is on cannot change.
+      if (!this.race) this.map = data.map;
+      this.tellRoom();
     } else if (data.t === 'go') {
       if (this.race || this.goAt !== null) return;
       this.goAt = this.now() + PICK;
@@ -137,7 +141,7 @@ export class Room {
     for (const p of this.players) p.ready = false;
     this.seed = (Math.random() * 1e9) | 0;
     this.kinds = this.players.map((p) => p.kind);
-    this.race = new Race(this.track, this.kinds, this.seed);
+    this.race = new Race(trackOf(this.map), this.kinds, this.seed);
     this.last = this.now();
     this.acc = this.steps = 0;
     this.overAt = this.last + 12 * 60_000;
@@ -145,7 +149,7 @@ export class Room {
     this.players.forEach((p, id) => {
       Object.assign(p, { id, spell: 0, heardAt: this.last, stamp: 0, stampAt: this.last });
       this.race!.racers[id].remote = true;
-      this.tell(p, { t: 'start', seed: this.seed, kinds: this.kinds, you: id });
+      this.tell(p, { t: 'start', seed: this.seed, kinds: this.kinds, you: id, map: this.map });
     });
   }
 

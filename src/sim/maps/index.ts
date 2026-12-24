@@ -1,10 +1,12 @@
 import { Track } from '../track';
 import { canyon } from './canyon';
+import { snowpark } from './snowpark';
 import type { MapData } from './map';
 
 /** Every map in the game, in the order in which people see them. The look of each one is in `src/render/looks`. */
 export const MAPS = {
   canyon,
+  snowpark,
 } satisfies Record<string, MapData>;
 
 export type MapId = keyof typeof MAPS;

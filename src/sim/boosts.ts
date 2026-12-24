@@ -1,4 +1,4 @@
-import type { Route, Track } from './track';
+import type { Route, Sample, Track } from './track';
 
 /** A glowing strip on the road. Driving over it gives a short burst of speed. */
 export interface Boost {
@@ -23,14 +23,19 @@ const cache = new WeakMap<Track, Boost[]>();
 export function buildBoosts(track: Track): Boost[] {
   const known = cache.get(track);
   if (known) return known;
-  const out = track.map.strips.map((strip): Boost => {
+  const place = (route: Route, p: Sample, lane: number, top: number): Boost =>
+    ({ route, s: p.s, lane, x: p.x - p.tz * lane, z: p.z + p.tx * lane, tx: p.tx, tz: p.tz, top });
+  const out = track.net ? track.net.ways.flatMap((w, i) => (w.strips ?? []).map((q) => {
+    const route = track.routes[i];
+    return place(route, route.samples[Math.min(route.samples.length - 1, Math.round(q.d / route.step))], q.lane, q.top);
+  })) : track.map.strips.map((strip): Boost => {
     const { lane, top } = strip;
     const route = 'branch' in strip ? track.branches[strip.branch] : track.main;
     const i = 'branch' in strip
       ? route.samples.findIndex((p) => !p.solid) - 1 - Math.round(strip.beforeJump / route.step)
       : Math.round(strip.s / route.step);
     const p = route.samples[i];
-    return { route, s: p.s, lane, x: p.x - p.tz * lane, z: p.z + p.tx * lane, tx: p.tx, tz: p.tz, top };
+    return place(route, p, lane, top);
   });
   cache.set(track, out);
   return out;

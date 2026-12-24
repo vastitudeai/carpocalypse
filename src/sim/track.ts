@@ -1,4 +1,5 @@
-import type { Jump, MapData, P, Surface } from './maps/map';
+import { buildNet, type Deck } from './course';
+import type { Jump, MapData, Net, P, Surface } from './maps/map';
 import { clamp, lerp, noise, smoothstep } from './noise';
 
 /**
@@ -35,6 +36,8 @@ export interface Sample {
   solid: boolean;
   /** The fastest speed that a bot should carry here. */
   vmax: number;
+  /** The road is a bridge here, so the ground is somewhere below it. */
+  deck?: boolean;
 }
 
 export interface Route {
@@ -44,6 +47,10 @@ export interface Route {
   step: number;
   s0: number;
   s1: number;
+  /** On a one-way map: the roads that leave from its end, the roads that lead to its start, and the number of the place at its end. */
+  next?: Route[];
+  prev?: Route[];
+  end?: number;
 }
 
 function catmull(a: number, b: number, c: number, d: number, t: number): number {
@@ -175,9 +182,17 @@ export class Track {
   /** Where the start line is along the lap. */
   readonly startS: number;
   readonly world: World;
+  /** The roads of a one-way map, or undefined for a lap. */
+  readonly net: Net | undefined;
+  /** The main road and all the others. */
+  readonly routes: Route[];
+  readonly decks: Deck[] = [];
+  /** On a one-way map: how far each grid corner is from the edge of the nearest road, up to 24 metres. */
+  private readonly edges: Float32Array | null = null;
 
   constructor(readonly map: MapData) {
     this.startS = map.startS;
+    this.net = map.net;
     const [halfX, halfZ] = map.half;
     this.world = { halfX, halfZ, cell: CELL, nx: (halfX * 2) / CELL, nz: (halfZ * 2) / CELL };
     const corners = (this.world.nx + 1) * (this.world.nz + 1);
@@ -185,6 +200,15 @@ export class Track {
     this.masks = new Float32Array(corners * 4);
     this.across = new Float32Array(corners).fill(30);
     this.river = map.river.length ? sampleCurve(map.river.map(([x, z]) => [x, z, 0] as P), false, 3) : [];
+    if (map.net) {
+      const { routes, decks, edges } = buildNet(map, map.net, this);
+      this.routes = routes;
+      [this.main, ...this.branches] = routes;
+      this.decks = decks;
+      this.edges = edges;
+      this.length = Math.max(...routes.map((r) => r.s1));
+      return;
+    }
     this.main = buildRoute('main', map.main.points, true, map.main.half);
     this.length = this.main.samples.length * this.main.step;
     if (map.bumps) for (const p of this.main.samples) p.y += map.bumps(p.s);
@@ -196,7 +220,13 @@ export class Track {
       b.s1 = this.main.samples[nearestIndex(this.main.samples, last.x, last.z)].s;
       for (const p of b.samples) p.s = lerp(b.s0, b.s1, p.d / last.d);
     }
+    this.routes = [this.main, ...this.branches];
     this.buildTerrain();
+  }
+
+  /** How far people race, from the start line to the finish. */
+  distance(laps: number): number {
+    return this.net ? this.net.finish - this.startS : laps * this.length;
   }
 
   private buildTerrain(): void {
@@ -316,6 +346,82 @@ export class Track {
     }
     const t = clamp((s - route.s0) / (route.s1 - route.s0), 0, 1);
     return route.samples[Math.round(t * (route.samples.length - 1))];
+  }
+
+  edgeAt(x: number, z: number): number {
+    return this.edges ? this.bilinear(x, z, (k) => this.edges![k]) : 0;
+  }
+
+  /** The height of the bridge that something at this height is on, or null when it is not on one. */
+  deckAt(x: number, y: number, z: number): number | null {
+    for (const d of this.decks) {
+      if (Math.hypot(d.x - x, d.z - z) > d.reach) continue;
+      let [best, bd] = [d.samples[0], Infinity];
+      for (const p of d.samples) {
+        const q = (p.x - x) ** 2 + (p.z - z) ** 2;
+        if (q < bd) [best, bd] = [p, q];
+      }
+      if (bd < (best.half + 1.5) ** 2 && y > best.y - 2.5) return best.y;
+    }
+    return null;
+  }
+
+  /** The height of the road at a point near one of its samples. */
+  roadY(p: Sample, x: number, z: number): number {
+    return p.deck ? p.y : this.heightAt(x, z);
+  }
+
+  /** On a one-way map: the sample this many metres further on. `picks` says which road to take at the end of each one. */
+  ahead(route: Route, s: number, metres: number, picks: number[]): Sample {
+    let d = ((s - route.s0) / (route.s1 - route.s0)) * this.lengthOf(route) + metres;
+    while (d < 0 && route.prev?.length) d += this.lengthOf((route = route.prev[0]));
+    while (d > this.lengthOf(route) && route.next?.length) {
+      d -= this.lengthOf(route);
+      route = route.next[picks[route.end!]] ?? route.next[0];
+    }
+    return route.samples[clamp(Math.round(d / route.step), 0, route.samples.length - 1)];
+  }
+
+  lengthOf(route: Route): number {
+    return (route.samples.length - 1) * route.step;
+  }
+
+  /** The nearest sample of one road, looking only near position s. */
+  private nearOn(r: Route, x: number, y: number, z: number, s: number, window: number): { p: Sample; dist: number } | null {
+    if (s < r.s0 - window || s > r.s1 + window) return null;
+    const n = r.samples.length - 1;
+    const scale = n / (r.s1 - r.s0);
+    let best: Sample | null = null;
+    let bd = Infinity;
+    for (let i = Math.max(0, Math.floor((s - window - r.s0) * scale)); i <= Math.min(n, Math.ceil((s + window - r.s0) * scale)); i++) {
+      const p = r.samples[i];
+      // Height counts for a lot, because roads cross above each other.
+      const d = (p.x - x) ** 2 + (p.z - z) ** 2 + ((p.y - y) * 1.6) ** 2;
+      if (d < bd) [best, bd] = [p, d];
+    }
+    return best && { p: best, dist: Math.hypot(best.x - x, best.z - z) };
+  }
+
+  /**
+   * On a one-way map: the road that somebody is on. They stay on their own road, or go on to the one after it, until they
+   * have clearly left it and are on another one.
+   */
+  locateOn(x: number, y: number, z: number, s: number, route: Route, window = 60, picks?: number[]): { route: Route; p: Sample; dist: number } {
+    const pick = (list: Route[]): { route: Route; p: Sample; dist: number } | null => {
+      let best: { route: Route; p: Sample; dist: number } | null = null;
+      for (const r of list) {
+        const near = this.nearOn(r, x, y, z, s, window);
+        if (near && (!best || near.dist < best.dist - 0.01)) best = { route: r, ...near };
+      }
+      return best;
+    };
+    // Roads lie on top of each other where they split. A bot goes on to the one that it picked, not to the first one in the list.
+    const chosen = picks && route.next?.[picks[route.end!]];
+    const own = pick([route, ...(chosen ? [chosen] : (route.next ?? [])), ...(route.prev ?? [])]);
+    if (own && own.dist < own.p.half + 1) return own;
+    const other = pick(this.routes.filter((r) => r !== route && s > r.s0 - window && s < r.s1 + window));
+    if (!own) return other ?? { route, p: route.samples[0], dist: Infinity };
+    return other && other.dist < other.p.half + 1 && Math.abs(other.p.y - y) < 5 ? other : own;
   }
 
   /** The nearest road sample within `window` metres of lap position s. */

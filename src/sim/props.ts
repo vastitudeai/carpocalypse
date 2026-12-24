@@ -1,5 +1,6 @@
 import type RAPIER from '@dimforge/rapier3d-compat';
 import { buildCliffs, underCliff } from './cliffs';
+import type { Way } from './maps/map';
 import { rng } from './noise';
 import type { Track } from './track';
 
@@ -77,6 +78,7 @@ function work(track: Track): Prop[] {
   const cliffs = buildCliffs(track);
   const roads = [track.main, ...track.branches].flatMap((b) => b.samples.map((p) => ({ p, gap: !p.solid })));
   const roadDist = (x: number, z: number): number => {
+    if (track.net) return track.edgeAt(x, z);
     let d = Infinity;
     for (const { p, gap } of roads) d = Math.min(d, Math.hypot(p.x - x, p.z - z) - p.half - (gap ? 6 : 0));
     return d;
@@ -94,19 +96,22 @@ function work(track: Track): Prop[] {
   track.map.scatter({
     track, r, roadDist, slope, add,
     covered: (x, z) => cliffs.some((c) => underCliff(c, x, z, 1)),
-    put: (kind, x, z, yaw) => out.push({ kind, x, z, y: track.heightAt(x, z), yaw, scale: 1, variant: 0 }),
+    put: (kind, x, z, yaw, scale = 1) => out.push({ kind, x, z, y: track.heightAt(x, z), yaw, scale, variant: 0 }),
   });
   return out;
 }
 
 export interface Landmark { x: number; y: number; z: number; yaw: number }
+/** An arch over a road, in the colour of its posts. It shows where the road goes from a split. */
+export interface Gate extends Landmark { half: number; mark: Way['mark'] }
 
 /** The built things beside the track. The picture and the colliders both read their places from here. */
-export function landmarks(track: Track): { arch: Landmark & { half: number }; signs: Landmark[]; poles: Landmark[] } {
+export function landmarks(track: Track): { arch: Landmark & { half: number }; signs: Landmark[]; poles: Landmark[]; gates: Gate[] } {
   const p = track.sampleAt(track.main, track.startS);
   const arch = { x: p.x, y: track.heightAt(p.x, p.z), z: p.z, yaw: Math.atan2(p.tx, p.tz), half: p.half + 1.6 };
   const signs: Landmark[] = [];
   const poles: Landmark[] = [];
+  if (track.net) return { arch, signs, poles, gates: gates(track) };
   for (const b of track.branches) {
     const lip = b.samples.findIndex((q) => !q.solid) - 1;
     // A branch without a jump needs no flags.
@@ -128,13 +133,28 @@ export function landmarks(track: Track): { arch: Landmark & { half: number }; si
       break;
     }
   }
-  return { arch, signs, poles };
+  return { arch, signs, poles, gates: [] };
+}
+
+function gates(track: Track): Gate[] {
+  const out: Gate[] = [];
+  track.routes.forEach((r, i) => {
+    const { mark, from } = track.net!.ways[i];
+    const last = r.name === 'finish';
+    // Only a road that somebody can choose needs one, and the finish.
+    if (!last && (mark === 'none' || track.net!.ways.filter((w) => w.from === from).length < 2)) return;
+    // It stands at the first place where neither of its feet is on another road.
+    const p = last ? r.samples[0] : r.samples.find((q) => q.d > 14 && q.d < 130 && q.solid && !q.deck
+      && [-1, 1].every((side) => track.edgeAt(q.x - q.tz * side * (q.half + 1.6), q.z + q.tx * side * (q.half + 1.6)) > 1.1));
+    if (p) out.push({ x: p.x, y: p.y, z: p.z, yaw: Math.atan2(p.tx, p.tz), half: p.half + 1.6, mark });
+  });
+  return out;
 }
 
 export function addLandmarkColliders(R: typeof RAPIER, world: RAPIER.World, track: Track, groups: number): void {
-  const { arch, signs, poles } = landmarks(track);
+  const { arch: first, signs, poles, gates: over } = landmarks(track);
   const turn = (a: number): { x: number; y: number; z: number; w: number } => ({ x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
-  for (const side of [-1, 1]) {
+  for (const arch of [first, ...over]) for (const side of [-1, 1]) {
     world.createCollider(R.ColliderDesc.cuboid(0.45, 3.6, 0.45)
       .setTranslation(arch.x + Math.cos(arch.yaw) * arch.half * side, arch.y + 3.2, arch.z - Math.sin(arch.yaw) * arch.half * side)
       .setRotation(turn(arch.yaw)).setCollisionGroups(groups));
