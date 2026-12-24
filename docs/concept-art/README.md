@@ -1,5 +1,7 @@
 # Carpocalypse map concepts
 
+[View the vehicle concept sheets](vehicles/README.md)
+
 Each pair shows the chase camera first and the full route second. Use the chase views for materials and sightlines, and the aerials for the shape of the course. Tune distances and jump heights in playtests.
 
 Reserve blue for boost strips. Mark ramp lips with yellow and black stripes. Smooth reflections and long skid marks signal slippery ground. Raised ridges and short shadows signal bumps.
